@@ -1,1 +1,4 @@
 zstandard
+fastapi
+uvicorn
+httpx2

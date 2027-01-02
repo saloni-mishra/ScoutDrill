@@ -4,7 +4,7 @@ from pathlib import Path
 
 DB = Path(__file__).resolve().parents[1] / "scoutdrill.db"
 
-def habits(team_id):
+def habits_with_series(team_id):
     db = sqlite3.connect(DB)
     rows = db.execute("""
         SELECT p.series_id, p.champion, g.started_at
@@ -24,9 +24,16 @@ def habits(team_id):
     old_count = Counter(c for s in older for c in champs[s])
     new_count = Counter(c for s in recent for c in champs[s])
 
-    return [(c, n, len(older), new_count[c], len(recent))
+    return [(c, n, len(older), new_count[c], len(recent),
+             [s for s in older if c in champs[s]],
+             [s for s in recent if c in champs[s]])
             for c, n in old_count.most_common()
             if n / len(older) >= 0.30]                      # a habit: 30% or more
+
+
+def habits(team_id):
+    return [row[:5] for row in habits_with_series(team_id)]
+
 
 if __name__ == "__main__":
     for c, old, old_total, new, new_total in habits("54198"):
