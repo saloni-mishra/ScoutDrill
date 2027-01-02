@@ -47,3 +47,37 @@ load_bans.py needs these changes:
 ### What I learned
 One failing file should not stop a whole import, and a run that finishes
 is not always a run that worked: I had to read the summary.
+
+## 2 Jan 2027: Still true, Fading or Expired
+
+### What I was building
+`backend/freshness.py`, which checks whether a team's old habits are still
+true and lists the series behind each number (the "receipts").
+
+### My prompt (main part)
+```text
+Label each habit by comparing the recent pick rate with the older one:
+Still true (at least 3/4 of the old rate), Fading (at least 4/10),
+Expired (lower), Not enough games (fewer than 5 recent series).
+Return the counts, status, and the series IDs where the team picked it.
+```
+
+### The bug
+All the labels were right, but the receipts were not. Rumble showed
+9/20 -> 4/8 (13 series) but listed 16. My prompt had not said to use only
+the series being counted. 
+
+### The follow-up prompt
+```text
+Receipts must come only from the same older 20 and recent 8 series used
+for the counts. Return them as old_series and new_series, ordered by date.
+Add a test that their lengths equal the counts.
+```
+
+### Result
+All 16 LYON habits have receipts matching their counts: 11 Still true,
+3 Fading, 2 Expired. Azir went from 9/20 to 0/8.
+
+### What I learned
+A correct label can still have wrong evidence behind it. I should check
+that the proof adds up to the number, and say exactly which data to use.
