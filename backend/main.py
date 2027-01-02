@@ -4,16 +4,20 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 if __package__:
     from . import habits as habits_module
     from . import freshness as freshness_module
+    from . import quiz as quiz_module
 else:
     import habits as habits_module
     import freshness as freshness_module
+    import quiz as quiz_module
 
 DB = habits_module.DB
 app = FastAPI()
@@ -153,3 +157,69 @@ def matchup(team_id: str):
         for champion, old_count, old_total, new_count, new_total,
         status, old_series, new_series in habits
     ]
+
+
+@app.get("/quiz")
+def quiz(team_id: str):
+    if team_id not in read_team_ids():
+        raise HTTPException(status_code=404, detail=f"Unknown team: {team_id}")
+    try:
+        habits = freshness_module.freshness(team_id)
+        team_name = read_team_names().get(team_id) or f"team {team_id}"
+        return {"team_id": team_id, "questions": quiz_module.build_questions(habits, team_name)}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=500, detail=f"Could not read quiz data: {error}") from error
+
+
+class AnswerSubmission(BaseModel):
+    team_id: str
+    player_name: str
+    champion: str
+    choice: Literal["Still picks", "Picks less", "Stopped"]
+    confidence: Literal["sure", "guessing"]
+
+
+@app.post("/answers")
+def submit_answer(submission: AnswerSubmission):
+    player_name = submission.player_name.strip()
+    if not player_name:
+        raise HTTPException(status_code=422, detail="Player name must not be empty")
+    if submission.team_id not in read_team_ids():
+        raise HTTPException(status_code=404, detail=f"Unknown team: {submission.team_id}")
+    try:
+        habit = quiz_module.find_habit(
+            freshness_module.freshness(submission.team_id), submission.champion,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=500, detail=f"Could not read quiz data: {error}") from error
+
+    correct = submission.choice == quiz_module.EXPECTED[habit[5]]
+    try:
+        answer_id = quiz_module.save_answer(
+            DB, submission.team_id, player_name, submission.champion,
+            submission.choice, submission.confidence, correct, habit,
+        )
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=500, detail=f"Could not save answer: {error}") from error
+    return {
+        "answer_id": answer_id,
+        "result": "right" if correct else "wrong",
+        "old_count": habit[1],
+        "old_total": habit[2],
+        "new_count": habit[3],
+        "new_total": habit[4],
+        "old_series": habit[6],
+        "new_series": habit[7],
+    }
+
+
+@app.get("/results")
+def results():
+    try:
+        return quiz_module.read_results(DB)
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=500, detail=f"Could not read quiz results: {error}") from error
