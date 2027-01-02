@@ -23,8 +23,18 @@ class TeamEndpointTests(unittest.TestCase):
         self.games_path = self.data_dir / "meta" / "games.csv"
         self.games_path.parent.mkdir(parents=True)
         with closing(sqlite3.connect(self.database)) as connection:
-            connection.execute("CREATE TABLE picks (team_id TEXT)")
-            connection.executemany("INSERT INTO picks VALUES (?)", [("101",), ("202",), ("303",), ("404",)])
+            connection.execute("""CREATE TABLE games (
+                series_id TEXT, game_id TEXT, session TEXT, started_at TEXT,
+                team1_id TEXT, team2_id TEXT
+            )""")
+            connection.execute("""CREATE TABLE picks (
+                series_id TEXT, game_id TEXT, session TEXT, team_id TEXT,
+                player_id TEXT, player_name TEXT, champion TEXT
+            )""")
+            connection.executemany(
+                "INSERT INTO picks (team_id) VALUES (?)",
+                [("101",), ("202",), ("303",), ("404",)],
+            )
             connection.commit()
         self.write_games([
             {"title": "lol", "started_at": "2024-01-01", "team1_id": "101", "team1_name": "Old Name",
@@ -96,11 +106,80 @@ class TeamEndpointTests(unittest.TestCase):
             "old_total": 20,
             "new_count": 3,
             "new_total": 8,
+            "all_old_count": 0,
+            "all_old_total": 0,
+            "all_new_count": 0,
+            "all_new_total": 0,
             "status": "Fading",
             "old_series": ["old-1", "old-2"],
             "new_series": ["new-1"],
         }], response.json())
         freshness.assert_called_once_with("101")
+
+    def test_matchup_includes_all_team_counts_for_selected_team_date_windows(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("DROP TABLE picks")
+            connection.execute("""CREATE TABLE picks (
+                series_id TEXT, game_id TEXT, session TEXT, team_id TEXT,
+                player_id TEXT, player_name TEXT, champion TEXT
+            )""")
+            for index in range(29):
+                series_id = f"series-{index:02}"
+                game_id = "game-1"
+                started_at = f"2024-01-{index + 1:02}"
+                team1_id, team2_id = (("101", "202") if index % 2 else ("202", "101"))
+                connection.execute(
+                    "INSERT INTO games VALUES (?, ?, '1', ?, ?, ?)",
+                    (series_id, game_id, started_at, team1_id, team2_id),
+                )
+                champion = "A" if 1 <= index <= 8 or index == 21 else f"Other-{index}"
+                connection.execute(
+                    "INSERT INTO picks VALUES (?, ?, '1', '101', '', '', ?)",
+                    (series_id, game_id, champion),
+                )
+                if index in (1, 2):
+                    connection.execute(
+                        "INSERT INTO picks VALUES (?, ?, '1', '202', '', '', 'A')",
+                        (series_id, game_id),
+                    )
+                if index == 1:
+                    connection.execute(
+                        "INSERT INTO games VALUES (?, 'game-2', '1', ?, '101', '202')",
+                        (series_id, started_at),
+                    )
+                    connection.execute(
+                        "INSERT INTO picks VALUES (?, 'game-2', '1', '202', '', '', 'A')",
+                        (series_id,),
+                    )
+
+            for series_id, started_at in (
+                ("extra-old", "2024-01-21"),
+                ("extra-new", "2024-01-29"),
+                ("spanning", "2024-01-01"),
+            ):
+                connection.execute(
+                    "INSERT INTO games VALUES (?, 'game-1', '1', ?, '303', '404')",
+                    (series_id, started_at),
+                )
+                if series_id == "spanning":
+                    connection.execute(
+                        "INSERT INTO games VALUES (?, 'game-2', '1', '2024-01-15', '303', '404')",
+                        (series_id,),
+                    )
+            connection.commit()
+
+        with patch.object(main.habits_module, "DB", self.database):
+            response = self.client.get("/matchup", params={"team_id": "101"})
+
+        self.assertEqual(200, response.status_code)
+        habit = next(row for row in response.json() if row["champion"] == "A")
+        self.assertEqual((8, 20, 1, 8), (
+            habit["old_count"], habit["old_total"], habit["new_count"], habit["new_total"],
+        ))
+        self.assertEqual((10, 42, 1, 18), (
+            habit["all_old_count"], habit["all_old_total"],
+            habit["all_new_count"], habit["all_new_total"],
+        ))
 
     def test_unknown_team_returns_404_without_calculating_freshness(self):
         with patch.object(main.freshness_module, "freshness") as freshness:

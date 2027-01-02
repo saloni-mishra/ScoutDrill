@@ -4,8 +4,9 @@ from pathlib import Path
 
 DB = Path(__file__).resolve().parents[1] / "scoutdrill.db"
 
-def habits_with_series(team_id):
-    db = sqlite3.connect(DB)
+
+def _team_history(team_id, db_path):
+    db = sqlite3.connect(db_path)
     rows = db.execute("""
         SELECT p.series_id, p.champion, g.started_at
         FROM picks p
@@ -18,9 +19,29 @@ def habits_with_series(team_id):
     for series_id, champion, started_at in rows:
         start[series_id] = min(started_at, start.get(series_id, started_at))
         champs.setdefault(series_id, set()).add(champion)   # a set counts once
+    return start, champs
 
+
+def _series_windows(start):
     order = sorted(start, key=start.get)                    # oldest first
-    older, recent = order[-28:-8], order[-8:]
+    return order[-28:-8], order[-8:]
+
+
+def series_date_ranges(team_id, db_path=None):
+    start, _ = _team_history(team_id, DB if db_path is None else db_path)
+    older, recent = _series_windows(start)
+
+    def date_range(series):
+        if not series:
+            return None
+        return str(start[series[0]])[:10], str(start[series[-1]])[:10]
+
+    return date_range(older), date_range(recent)
+
+
+def habits_with_series(team_id):
+    start, champs = _team_history(team_id, DB)
+    older, recent = _series_windows(start)
     old_count = Counter(c for s in older for c in champs[s])
     new_count = Counter(c for s in recent for c in champs[s])
 
