@@ -39,11 +39,12 @@ def find_habit(habits, champion):
     raise ValueError("Champion is not an eligible quiz question")
 
 
-def save_answer(db_path, team_id, player_name, champion, choice, confidence, correct, habit):
+def save_answer(db_path, user_id, team_id, player_name, champion, choice, confidence, correct, habit):
     with closing(sqlite3.connect(db_path)) as connection:
         with connection:
             connection.execute("""CREATE TABLE IF NOT EXISTS answers (
                 answer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(user_id),
                 team_id TEXT NOT NULL,
                 player_name TEXT NOT NULL,
                 champion TEXT NOT NULL,
@@ -59,31 +60,37 @@ def save_answer(db_path, team_id, player_name, champion, choice, confidence, cor
                 answered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
             cursor = connection.execute("""INSERT INTO answers (
-                team_id, player_name, champion, choice, confidence, is_correct,
+                user_id, team_id, player_name, champion, choice, confidence, is_correct,
                 old_count, old_total, new_count, new_total, old_series, new_series
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
-                team_id, player_name, champion, choice, confidence, int(correct),
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                user_id, team_id, player_name, champion, choice, confidence, int(correct),
                 habit[1], habit[2], habit[3], habit[4],
                 json.dumps(habit[6]), json.dumps(habit[7]),
             ))
             return cursor.lastrowid
 
 
-def read_results(db_path):
+def read_results(db_path, user_id=None):
     with closing(sqlite3.connect(db_path)) as connection:
         exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'answers'"
         ).fetchone()
         if not exists:
             return []
-        rows = connection.execute("""SELECT answer_id, team_id, player_name,
+        sql = """SELECT answer_id, user_id, team_id, player_name,
             champion, choice, confidence, is_correct, old_count, old_total,
-            new_count, new_total, old_series, new_series
+            new_count, new_total, old_series, new_series, answered_at
             FROM answers
-            ORDER BY CASE WHEN confidence = 'sure' AND is_correct = 0 THEN 0 ELSE 1 END,
-                answer_id""").fetchall()
+        """
+        parameters = ()
+        if user_id is not None:
+            sql += " WHERE user_id = ?"
+            parameters = (user_id,)
+        sql += " ORDER BY CASE WHEN confidence = 'sure' AND is_correct = 0 THEN 0 ELSE 1 END, answer_id"
+        rows = connection.execute(sql, parameters).fetchall()
     return [{
         "answer_id": answer_id,
+        "user_id": answer_user_id,
         "team_id": team_id,
         "player_name": player_name,
         "champion": champion,
@@ -96,5 +103,6 @@ def read_results(db_path):
         "new_total": new_total,
         "old_series": json.loads(old_series),
         "new_series": json.loads(new_series),
-    } for (answer_id, team_id, player_name, champion, choice, confidence, is_correct,
-           old_count, old_total, new_count, new_total, old_series, new_series) in rows]
+        "answered_at": answered_at,
+    } for (answer_id, answer_user_id, team_id, player_name, champion, choice, confidence, is_correct,
+           old_count, old_total, new_count, new_total, old_series, new_series, answered_at) in rows]

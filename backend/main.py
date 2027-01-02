@@ -2,31 +2,88 @@ import csv
 import os
 import sqlite3
 from collections import Counter
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 if __package__:
+    from . import auth as auth_module
     from . import habits as habits_module
     from . import freshness as freshness_module
     from . import quiz as quiz_module
 else:
+    import auth as auth_module
     import habits as habits_module
     import freshness as freshness_module
     import quiz as quiz_module
 
 DB = habits_module.DB
-app = FastAPI()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    auth_module.initialize_database(DB)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class DemoLoginRequest(BaseModel):
+    role: Literal["player", "coach"]
+
+
+@app.post("/login")
+def login(credentials: LoginRequest):
+    try:
+        user = auth_module.authenticate_user(DB, credentials.username, credentials.password)
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="Incorrect username or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        token = auth_module.create_access_token(user)
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=500, detail=f"Could not read users: {error}") from error
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": auth_module.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "user": auth_module.public_user(user),
+    }
+
+
+@app.post("/demo-login")
+def demo_login(payload: DemoLoginRequest, request: Request):
+    auth_module.require_local_demo(request)
+    user = auth_module.demo_user(DB, payload.role)
+    return {
+        "access_token": auth_module.create_access_token(user),
+        "token_type": "bearer",
+        "expires_in": auth_module.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "user": auth_module.public_user(user),
+    }
+
+
+@app.get("/me")
+def me(user=Depends(auth_module.get_current_user)):
+    return auth_module.public_user(user)
 
 
 def read_team_names():
@@ -76,7 +133,7 @@ def read_team_ids():
 
 
 @app.get("/teams")
-def teams():
+def teams(user=Depends(auth_module.get_current_user)):
     names = read_team_names()
     return [{"team_id": team_id, "name": names.get(team_id)} for team_id in read_team_ids()]
 
@@ -127,7 +184,7 @@ def all_team_counts(date_range):
 
 
 @app.get("/matchup")
-def matchup(team_id: str):
+def matchup(team_id: str, user=Depends(auth_module.get_current_user)):
     if team_id not in read_team_ids():
         raise HTTPException(status_code=404, detail=f"Unknown team: {team_id}")
     habits = freshness_module.freshness(team_id)
@@ -160,7 +217,7 @@ def matchup(team_id: str):
 
 
 @app.get("/quiz")
-def quiz(team_id: str):
+def quiz(team_id: str, user=Depends(auth_module.require_role("player"))):
     if team_id not in read_team_ids():
         raise HTTPException(status_code=404, detail=f"Unknown team: {team_id}")
     try:
@@ -175,17 +232,13 @@ def quiz(team_id: str):
 
 class AnswerSubmission(BaseModel):
     team_id: str
-    player_name: str
     champion: str
     choice: Literal["Still picks", "Picks less", "Stopped"]
     confidence: Literal["sure", "guessing"]
 
 
 @app.post("/answers")
-def submit_answer(submission: AnswerSubmission):
-    player_name = submission.player_name.strip()
-    if not player_name:
-        raise HTTPException(status_code=422, detail="Player name must not be empty")
+def submit_answer(submission: AnswerSubmission, user=Depends(auth_module.require_role("player"))):
     if submission.team_id not in read_team_ids():
         raise HTTPException(status_code=404, detail=f"Unknown team: {submission.team_id}")
     try:
@@ -200,8 +253,8 @@ def submit_answer(submission: AnswerSubmission):
     correct = submission.choice == quiz_module.EXPECTED[habit[5]]
     try:
         answer_id = quiz_module.save_answer(
-            DB, submission.team_id, player_name, submission.champion,
-            submission.choice, submission.confidence, correct, habit,
+            DB, user["user_id"], submission.team_id, user["display_name"],
+            submission.champion, submission.choice, submission.confidence, correct, habit,
         )
     except sqlite3.Error as error:
         raise HTTPException(status_code=500, detail=f"Could not save answer: {error}") from error
@@ -218,8 +271,9 @@ def submit_answer(submission: AnswerSubmission):
 
 
 @app.get("/results")
-def results():
+def results(user=Depends(auth_module.get_current_user)):
     try:
-        return quiz_module.read_results(DB)
+        user_id = user["user_id"] if user["role"] == "player" else None
+        return quiz_module.read_results(DB, user_id=user_id)
     except sqlite3.Error as error:
         raise HTTPException(status_code=500, detail=f"Could not read quiz results: {error}") from error

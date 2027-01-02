@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { getQuiz, getTeams, submitAnswer } from '../api.js'
 
-function Quiz() {
+function Quiz({ user }) {
   const [teams, setTeams] = useState([])
   const [teamId, setTeamId] = useState('')
   const [teamsLoading, setTeamsLoading] = useState(true)
   const [teamError, setTeamError] = useState('')
   const [quizRound, setQuizRound] = useState(0)
   const [quizData, setQuizData] = useState(null)
-  const [playerName, setPlayerName] = useState('')
   const [questionIndex, setQuestionIndex] = useState(0)
   const [choice, setChoice] = useState('')
   const [confidence, setConfidence] = useState('')
@@ -65,7 +64,6 @@ function Quiz() {
   }, [teamId, quizRound])
 
   function resetProgress() {
-    setPlayerName('')
     setQuestionIndex(0)
     setChoice('')
     setConfidence('')
@@ -84,7 +82,7 @@ function Quiz() {
 
   async function submitCurrentAnswer(event) {
     event.preventDefault()
-    if (!currentQuestion || !playerName.trim() || !choice || !confidence || submissionInFlight.current) {
+    if (!currentQuestion || !choice || !confidence || submissionInFlight.current) {
       return
     }
 
@@ -95,7 +93,6 @@ function Quiz() {
     try {
       const answer = await submitAnswer({
         team_id: teamId,
-        player_name: playerName.trim(),
         champion: currentQuestion.champion,
         choice,
         confidence,
@@ -137,7 +134,7 @@ function Quiz() {
         <div>
           <p className="eyebrow">Pick your read</p>
           <h2 id="quiz-title">Team habit quiz</h2>
-          <p>Answer each question based on the team’s recent pick rate.</p>
+          <p>Answer each question based on the team’s recent pick rate. Playing as {user.display_name}.</p>
         </div>
         <label className="team-picker">
           <span>Team</span>
@@ -201,18 +198,6 @@ function Quiz() {
             <form className="quiz-form" onSubmit={submitCurrentAnswer}>
               <p className="eyebrow">Question {questionIndex + 1} of {questions.length}</p>
               <h3>{currentQuestion.prompt}</h3>
-              <label className="quiz-name">
-                <span>Player name (use an invented name)</span>
-                <input
-                  type="text"
-                  value={playerName}
-                  onChange={(event) => setPlayerName(event.target.value)}
-                  placeholder="For example, Demo Jungler"
-                  autoComplete="off"
-                  maxLength={60}
-                  required
-                />
-              </label>
 
               <fieldset className="quiz-fieldset">
                 <legend>Your answer</legend>
@@ -261,7 +246,7 @@ function Quiz() {
               <button
                 type="submit"
                 className="primary-button"
-                disabled={!playerName.trim() || !choice || !confidence || submitting}
+                disabled={!choice || !confidence || submitting}
               >
                 {submitting ? 'Submitting…' : 'Submit answer'}
               </button>

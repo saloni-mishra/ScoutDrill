@@ -38,10 +38,19 @@ class QuizEndpointTests(unittest.TestCase):
         self.db_patch.start()
         self.env_patch = patch.dict(os.environ, {"STL_DATA_DIR": str(self.data_dir)})
         self.env_patch.start()
+        main.auth_module.initialize_database(self.database)
+        self.user = {"user_id": 1, "username": "test_player", "role": "player", "display_name": "Demo Jungler"}
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute(
+                "INSERT INTO users (user_id, username, password_hash, role, display_name) VALUES (1, 'test_player', 'not-used', 'player', 'Demo Jungler')"
+            )
+            connection.commit()
+        main.app.dependency_overrides[main.auth_module.get_current_user] = lambda: self.user
         self.client = TestClient(main.app)
 
     def tearDown(self):
         self.client.close()
+        main.app.dependency_overrides.clear()
         self.env_patch.stop()
         self.db_patch.stop()
         self.temp_dir.cleanup()
@@ -101,7 +110,8 @@ class QuizEndpointTests(unittest.TestCase):
         results = self.client.get("/results")
         self.assertEqual(200, results.status_code)
         rows = results.json()
-        self.assertEqual(["Demo Support", "Demo Jungler", "Demo Mid"], [row["player_name"] for row in rows])
+        self.assertEqual(["Demo Jungler"] * 3, [row["player_name"] for row in rows])
+        self.assertEqual([1, 1, 1], [row["user_id"] for row in rows])
         self.assertEqual(["wrong", "wrong", "right"], [row["result"] for row in rows])
         self.assertEqual(["old-3"], rows[0]["old_series"])
         self.assertNotIn("correct_choice", rows[0])
@@ -124,7 +134,7 @@ class QuizEndpointTests(unittest.TestCase):
             self.assertEqual(400, too_few.status_code)
             self.assertIn("eight eligible habits", too_few.json()["detail"])
 
-    def test_invalid_choice_and_blank_player_name_are_rejected(self):
+    def test_invalid_choice_is_rejected_and_player_name_is_server_owned(self):
         with patch.object(main.freshness_module, "freshness", return_value=self.habits()):
             invalid_choice = self.client.post("/answers", json={
                 "team_id": "101", "player_name": "Demo Jungler", "champion": "Champion-0",
@@ -136,7 +146,9 @@ class QuizEndpointTests(unittest.TestCase):
             })
 
         self.assertEqual(422, invalid_choice.status_code)
-        self.assertEqual(422, blank_name.status_code)
+        self.assertEqual(200, blank_name.status_code)
+        result = self.client.get("/results").json()[0]
+        self.assertEqual("Demo Jungler", result["player_name"])
 
 
 if __name__ == "__main__":

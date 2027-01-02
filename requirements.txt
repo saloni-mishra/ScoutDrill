@@ -2,3 +2,6 @@ zstandard
 fastapi
 uvicorn
 httpx2
+pwdlib[argon2]
+PyJWT
+python-dotenv

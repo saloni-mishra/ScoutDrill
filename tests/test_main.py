@@ -50,10 +50,14 @@ class TeamEndpointTests(unittest.TestCase):
         self.db_patch.start()
         self.env_patch = patch.dict(os.environ, {"STL_DATA_DIR": str(self.data_dir)})
         self.env_patch.start()
+        self.user = {"user_id": 1, "username": "test_player", "role": "player", "display_name": "Demo Jungler"}
+        main.app.dependency_overrides[main.auth_module.get_current_user] = lambda: self.user
+        main.auth_module.initialize_database(self.database)
         self.client = TestClient(main.app)
 
     def tearDown(self):
         self.client.close()
+        main.app.dependency_overrides.clear()
         self.env_patch.stop()
         self.db_patch.stop()
         self.temp_dir.cleanup()
