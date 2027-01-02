@@ -49,3 +49,9 @@ desktop.ini
 
 # Logs
 *.log
+
+# Derived GRID data
+data/
+derived/
+cache/
+exports/
